@@ -1,29 +1,31 @@
 /**
- * Крестики-Нолики: Настоящий P2P Мультиплеер через WebRTC (PeerJS)
+ * Крестики-Нолики: P2P Мультиплеер через WebRTC (PeerJS)
  */
 (function() {
     'use strict';
 
     // ==================== СОСТОЯНИЕ ИГРЫ ====================
     const state = {
-        screen: 'connect',      // connect | waiting | game
-        mode: null,             // 'host' | 'peer' | 'bot'
-        mySymbol: null,         // 'X' (Host) | 'O' (Peer)
+        screen: 'connect',
+        mode: null,
+        mySymbol: null,
+        opponentSymbol: null,
         board: Array(9).fill(null),
-        currentTurn: 'X',       // X всегда ходит первым (Host)
+        currentTurn: 'X',
         gameOver: false,
         winner: null,
         winLine: null,
         scores: { X: 0, O: 0 },
-        peer: null,             // Объект PeerJS
-        conn: null,             // Текущее соединение
-        myId: null,             // Мой PeerJS ID
-        botMode: false
+        peer: null,
+        conn: null,
+        myId: null,
+        botMode: false,
+        isConnecting: false
     };
 
     // ==================== УТИЛИТЫ ====================
     function generateId() {
-        return Math.random().toString(36).substring(2, 10);
+        return Math.random().toString(36).substring(2, 8);
     }
 
     // ==================== WIN CHECK ====================
@@ -72,52 +74,59 @@
         return empty[Math.floor(Math.random() * empty.length)];
     }
 
-    // ==================== P2P ЛОГИКА (PeerJS) ====================
+    // ==================== P2P ЛОГИКА ====================
     async function initPeerJS() {
-        // Загружаем библиотеку PeerJS динамически
-        await new Promise((resolve, reject) => {
+        return new Promise((resolve, reject) => {
+            if (window.Peer) { resolve(); return; }
             const script = document.createElement('script');
             script.src = 'https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js';
-            script.onload = resolve;
-            script.onerror = reject;
+            script.onload = () => resolve();
+            script.onerror = () => reject(new Error('Не удалось загрузить PeerJS'));
             document.head.appendChild(script);
         });
+    }
 
-        // Инициализируем Peer с публичным сервером
+    function createPeer() {
         state.peer = new Peer(generateId(), {
-            host: '0.peerjs.com',
+            host: 'peerjs-server.herokuapp.com',
             port: 443,
+            path: '/',
             secure: true,
-            debug: 2
+            debug: 1
         });
 
         state.peer.on('open', (id) => {
             state.myId = id;
             console.log('My Peer ID:', id);
-            updateConnectStatus(`Ваш ID комнаты: ${id}. Скопируйте его и отправьте другу.`);
             
-            // Если мы уже ждём подключения (нажали "Создать")
             if (state.screen === 'waiting') {
                 document.getElementById('status-waiting').innerHTML = 
-                    `Ожидание соперника...<br><b>Ваш ID:</b> <span style="color:#e94560; user-select:text">${id}</span>`;
+                    `Ожидание соперника...<br><b style="color:#e94560; font-size:1.3em; user-select:text">${id}</b><br><small>Скопируйте и отправьте другу</small>`;
+            } else {
+                updateConnectStatus(`ID создан: ${id}`);
             }
         });
 
         state.peer.on('connection', (conn) => {
-            // Кто-то подключился к нам (мы Host)
-            if (state.conn) {
-                conn.close(); // Только один соперник
-                return;
-            }
+            if (state.conn && state.conn.open) { conn.close(); return; }
             setupConnection(conn);
             state.mode = 'host';
             state.mySymbol = 'X';
+            state.opponentSymbol = 'O';
             startGameUI();
         });
 
         state.peer.on('error', (err) => {
             console.error('PeerJS Error:', err);
-            alert('Ошибка соединения: ' + err.type);
+            if (err.type === 'network') {
+                alert('Ошибка сети: сигнальный сервер недоступен. Проверьте интернет или попробуйте позже.');
+            } else if (err.type === 'unavailable-id') {
+                state.peer.destroy();
+                setTimeout(() => createPeer(), 1000);
+            } else {
+                alert('Ошибка: ' + err.type);
+            }
+            state.isConnecting = false;
         });
     }
 
@@ -125,65 +134,54 @@
         state.conn = conn;
         
         conn.on('open', () => {
-            console.log('Connected to peer');
-            if (state.mode === 'peer') {
-                startGameUI();
-            }
+            if (state.mode === 'peer') startGameUI();
         });
 
-        conn.on('data', (data) => {
-            handleNetworkData(data);
-        });
-
-        conn.on('close', () => {
-            onOpponentLeft();
-        });
+        conn.on('data', (data) => handleNetworkData(data));
+        conn.on('close', () => onOpponentLeft());
+        conn.on('error', (err) => console.error('Conn error:', err));
     }
 
     function handleNetworkData(data) {
-        if (data.type === 'move') {
-            applyMove(data.index, state.opponentSymbol);
-        } else if (data.type === 'restart_request') {
+        if (data.type === 'move') applyMove(data.index, state.opponentSymbol);
+        else if (data.type === 'restart_request') {
             if (confirm('Соперник предлагает реванш!')) {
                 send({ type: 'restart_accept' });
                 resetGame();
             }
-        } else if (data.type === 'restart_accept') {
-            resetGame();
-        }
+        } else if (data.type === 'restart_accept') resetGame();
     }
 
     function send(data) {
-        if (state.conn && state.conn.open) {
-            state.conn.send(data);
-        }
+        if (state.conn && state.conn.open) state.conn.send(data);
     }
 
     // ==================== ИГРОВАЯ ЛОГИКА ====================
     function createRoom() {
+        if (state.isConnecting) return;
+        state.isConnecting = true;
         state.mode = 'host';
-        state.mySymbol = 'X';
-        state.opponentSymbol = 'O';
         showScreen('waiting');
-        // Ждём события 'open' от PeerJS, чтобы показать ID
+        updateWaitingStatus('Создание комнаты...');
+        createPeer();
     }
 
     function joinRoom(id) {
-        if (!id) return alert('Введите ID комнаты');
+        if (!id || state.isConnecting) return;
+        state.isConnecting = true;
         state.mode = 'peer';
         state.mySymbol = 'O';
         state.opponentSymbol = 'X';
         
+        showScreen('waiting');
+        updateWaitingStatus('Подключение...');
+        
         const conn = state.peer.connect(id);
         setupConnection(conn);
-        showScreen('waiting');
-        updateWaitingStatus('Подключение к сопернику...');
     }
 
     function makeMove(index) {
-        if (state.board[index] || state.gameOver) return;
-        if (state.currentTurn !== state.mySymbol) return;
-
+        if (state.board[index] || state.gameOver || state.currentTurn !== state.mySymbol) return;
         applyMove(index, state.mySymbol);
         send({ type: 'move', index });
     }
@@ -209,11 +207,10 @@
     }
 
     function requestRestart() {
-        if (state.mode === 'bot') {
-            resetGame();
-        } else {
+        if (state.mode === 'bot') resetGame();
+        else {
             send({ type: 'restart_request' });
-            updateStatus('Запрос на реванш отправлен...');
+            updateStatus('Запрос отправлен...');
         }
     }
 
@@ -233,12 +230,13 @@
         state.conn = null;
         showScreen('connect');
         updateConnectStatus('Соперник отключился');
+        state.isConnecting = false;
     }
 
     function leaveGame() {
         if (state.conn) state.conn.close();
         if (state.peer) state.peer.destroy();
-        window.location.reload(); // Простой способ сбросить всё
+        window.location.reload();
     }
 
     // ==================== BOT MODE ====================
@@ -278,6 +276,7 @@
         updateStatus(state.mySymbol === 'X' ? 'Ваш ход ✕' : 'Ход соперника...');
         renderBoard();
         updateTurnIndicator();
+        state.isConnecting = false;
     }
 
     function renderBoard() {
@@ -296,7 +295,6 @@
             if (state.winLine && state.winLine.includes(i)) cell.classList.add('win');
             if (state.gameOver) cell.disabled = true;
             
-            // Блокируем клетки, если не наш ход в мультиплеере
             if (state.mode !== 'bot' && state.currentTurn !== state.mySymbol && !state.gameOver) {
                 cell.disabled = true;
             }
@@ -304,15 +302,8 @@
     }
 
     function updateTurnIndicator() {
-        const indX = document.getElementById('indicator-x');
-        const indO = document.getElementById('indicator-o');
-        if (!state.gameOver) {
-            indX.classList.toggle('active', state.currentTurn === 'X');
-            indO.classList.toggle('active', state.currentTurn === 'O');
-        } else {
-            indX.classList.remove('active');
-            indO.classList.remove('active');
-        }
+        document.getElementById('indicator-x').classList.toggle('active', state.currentTurn === 'X');
+        document.getElementById('indicator-o').classList.toggle('active', state.currentTurn === 'O');
     }
 
     function updateScores() {
@@ -334,32 +325,23 @@
 
     // ==================== INIT ====================
     async function init() {
-        await initPeerJS();
-
-        // Кнопка "Найти соперника" теперь работает как "Создать комнату"
-        document.getElementById('btn-find').addEventListener('click', () => {
-            createRoom();
-        });
-
-        // Добавим поле для ввода ID, если его нет в HTML, или используем prompt для простоты
-        // Для удобства добавим логику: если в URL есть ?join=ID, то сразу подключаемся
-        const params = new URLSearchParams(window.location.search);
-        const joinId = params.get('join');
-        if (joinId) {
-            joinRoom(joinId);
+        try {
+            await initPeerJS();
+            createPeer();
+        } catch (e) {
+            updateConnectStatus('Ошибка загрузки библиотеки');
         }
 
-        // Обработчик для кнопки "Присоединиться" (можно добавить в HTML или использовать prompt)
-        // Пока сделаем через prompt для теста, или можно добавить кнопку в HTML
-        const btnJoin = document.createElement('button');
-        btnJoin.textContent = 'Присоединиться по ID';
-        btnJoin.className = 'btn btn-secondary';
-        btnJoin.style.marginTop = '10px';
-        btnJoin.addEventListener('click', () => {
+        const params = new URLSearchParams(window.location.search);
+        const joinId = params.get('join');
+        if (joinId) setTimeout(() => joinRoom(joinId), 1000);
+
+        document.getElementById('btn-find').addEventListener('click', createRoom);
+        
+        document.getElementById('btn-join').addEventListener('click', () => {
             const id = prompt('Введите ID комнаты соперника:');
-            if (id) joinRoom(id);
+            if (id) joinRoom(id.trim());
         });
-        document.querySelector('.room-input').after(btnJoin);
 
         document.getElementById('btn-bot').addEventListener('click', startBotGame);
         document.getElementById('btn-cancel').addEventListener('click', () => {

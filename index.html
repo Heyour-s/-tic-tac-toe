@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Крестики-Нолики | Мультиплеер</title>
+    <title>Крестики-Нолики | P2P Мультиплеер</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -11,24 +11,20 @@
         <!-- Экран подключения -->
         <div id="screen-connect" class="screen active">
             <h1>Крестики-Нолики</h1>
-            <p class="subtitle">Мультиплеер через BroadcastChannel + localStorage</p>
+            <p class="subtitle">Настоящий онлайн через WebRTC (P2P)</p>
             
-            <div class="room-input">
-                <label for="room-name">Комната:</label>
-                <input type="text" id="room-name" value="test-room" maxlength="20" autocomplete="off">
-            </div>
-            
-            <button id="btn-find" class="btn btn-primary">Найти соперника</button>
+            <button id="btn-find" class="btn btn-primary">Создать комнату</button>
+            <button id="btn-join" class="btn btn-secondary">Присоединиться по ID</button>
             <button id="btn-bot" class="btn btn-secondary">Играть с ботом</button>
             
-            <div id="status-connect" class="status">Нажмите «Найти соперника» и откройте эту страницу во второй вкладке</div>
+            <div id="status-connect" class="status">Нажмите «Создать комнату», скопируйте ID и отправьте другу</div>
         </div>
 
         <!-- Экран ожидания -->
         <div id="screen-waiting" class="screen">
             <h2>Ожидание соперника...</h2>
             <div class="spinner"></div>
-            <p id="status-waiting">Подключение к комнате...</p>
+            <p id="status-waiting">Подключение к серверу...</p>
             <button id="btn-cancel" class="btn btn-secondary">Отмена</button>
         </div>
 
