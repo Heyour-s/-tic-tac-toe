@@ -1,56 +1,29 @@
 /**
- * Крестики-Нолики: Мультиплеер через BroadcastChannel + localStorage
- * 
- * Архитектура связи:
- * - BroadcastChannel: мгновенная доставка ходов между вкладками одного origin
- * - localStorage: резервный канал + хранение состояния комнаты для новых вкладок
- * - storage event: дублирует BroadcastChannel для совместимости
+ * Крестики-Нолики: Настоящий P2P Мультиплеер через WebRTC (PeerJS)
  */
-
 (function() {
     'use strict';
 
-    // ==================== КОНФИГУРАЦИЯ ====================
-    const CONFIG = {
-        HEARTBEAT_INTERVAL: 2000,
-        HEARTBEAT_TIMEOUT: 5000,
-        BOT_DELAY_MIN: 400,
-        BOT_DELAY_MAX: 900,
-        STORAGE_PREFIX: 'tictactoe_',
-        CHANNEL_PREFIX: 'tictactoe_'
-    };
-
     // ==================== СОСТОЯНИЕ ИГРЫ ====================
     const state = {
-        screen: 'connect',
-        mode: null,
-        roomId: null,
-        mySymbol: null,
-        opponentSymbol: null,
+        screen: 'connect',      // connect | waiting | game
+        mode: null,             // 'host' | 'peer' | 'bot'
+        mySymbol: null,         // 'X' (Host) | 'O' (Peer)
         board: Array(9).fill(null),
-        currentTurn: 'X',
+        currentTurn: 'X',       // X всегда ходит первым (Host)
         gameOver: false,
         winner: null,
         winLine: null,
         scores: { X: 0, O: 0 },
-        playerId: generateId(),
-        channel: null,
-        heartbeatTimer: null,
-        lastOpponentHeartbeat: 0,
+        peer: null,             // Объект PeerJS
+        conn: null,             // Текущее соединение
+        myId: null,             // Мой PeerJS ID
         botMode: false
     };
 
     // ==================== УТИЛИТЫ ====================
     function generateId() {
-        return Math.random().toString(36).substring(2, 10) + Date.now().toString(36);
-    }
-
-    function getStorageKey(key) {
-        return CONFIG.STORAGE_PREFIX + key;
-    }
-
-    function getChannelName(roomId) {
-        return CONFIG.CHANNEL_PREFIX + roomId;
+        return Math.random().toString(36).substring(2, 10);
     }
 
     // ==================== WIN CHECK ====================
@@ -76,8 +49,7 @@
     // ==================== BOT AI ====================
     function getBotMove(board, symbol) {
         const opponent = symbol === 'X' ? 'O' : 'X';
-        
-        // 1. Выигрышный ход
+        // 1. Победа
         for (let i = 0; i < 9; i++) {
             if (!board[i]) {
                 board[i] = symbol;
@@ -100,172 +72,120 @@
         return empty[Math.floor(Math.random() * empty.length)];
     }
 
-    // ==================== МУЛЬТИПЛЕЕР ====================
-    function initMultiplayer(roomId) {
-        state.roomId = roomId;
-        state.botMode = false;
-        state.mode = 'multi';
+    // ==================== P2P ЛОГИКА (PeerJS) ====================
+    async function initPeerJS() {
+        // Загружаем библиотеку PeerJS динамически
+        await new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = 'https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js';
+            script.onload = resolve;
+            script.onerror = reject;
+            document.head.appendChild(script);
+        });
 
-        // BroadcastChannel — основной канал
-        try {
-            state.channel = new BroadcastChannel(getChannelName(roomId));
-            state.channel.onmessage = (e) => handleNetworkMessage(e.data);
-        } catch (err) {
-            console.warn('BroadcastChannel не поддерживается, используем только localStorage');
-        }
+        // Инициализируем Peer с публичным сервером
+        state.peer = new Peer(generateId(), {
+            host: '0.peerjs.com',
+            port: 443,
+            secure: true,
+            debug: 2
+        });
 
-        // storage event — резервный канал
-        window.addEventListener('storage', onStorageEvent);
-
-        // Heartbeat
-        state.lastOpponentHeartbeat = Date.now();
-        startHeartbeat();
-
-        // Объявляем о себе
-        broadcast({ type: 'join', playerId: state.playerId });
-
-        // Проверяем, есть ли уже игрок в комнате
-        checkExistingPlayer();
-    }
-
-    function broadcast(msg) {
-        msg.timestamp = Date.now();
-        msg.senderId = state.playerId;
-
-        if (state.channel) {
-            try { state.channel.postMessage(msg); } catch(e) {}
-        }
-
-        const key = getStorageKey(state.roomId + '_msg');
-        try { localStorage.setItem(key, JSON.stringify(msg)); } catch(e) {}
-    }
-
-    function onStorageEvent(e) {
-        if (!state.roomId) return;
-        const expectedKey = getStorageKey(state.roomId + '_msg');
-        if (e.key === expectedKey && e.newValue) {
-            try {
-                const msg = JSON.parse(e.newValue);
-                if (msg.senderId !== state.playerId) {
-                    handleNetworkMessage(msg);
-                }
-            } catch(err) {}
-        }
-    }
-
-    function handleNetworkMessage(msg) {
-        if (msg.senderId === state.playerId) return;
-
-        switch (msg.type) {
-            case 'join':
-                onOpponentJoined(msg);
-                break;
-            case 'move':
-                onOpponentMove(msg.index);
-                break;
-            case 'restart_request':
-                onRestartRequest();
-                break;
-            case 'restart_accept':
-                onRestartAccept();
-                break;
-            case 'leave':
-                onOpponentLeft();
-                break;
-            case 'heartbeat':
-                state.lastOpponentHeartbeat = Date.now();
-                break;
-        }
-    }
-
-    function startHeartbeat() {
-        if (state.heartbeatTimer) clearInterval(state.heartbeatTimer);
-        state.heartbeatTimer = setInterval(() => {
-            if (state.mode === 'multi' && !state.gameOver) {
-                broadcast({ type: 'heartbeat' });
-                if (Date.now() - state.lastOpponentHeartbeat > CONFIG.HEARTBEAT_TIMEOUT) {
-                    onOpponentLeft();
-                }
+        state.peer.on('open', (id) => {
+            state.myId = id;
+            console.log('My Peer ID:', id);
+            updateConnectStatus(`Ваш ID комнаты: ${id}. Скопируйте его и отправьте другу.`);
+            
+            // Если мы уже ждём подключения (нажали "Создать")
+            if (state.screen === 'waiting') {
+                document.getElementById('status-waiting').innerHTML = 
+                    `Ожидание соперника...<br><b>Ваш ID:</b> <span style="color:#e94560; user-select:text">${id}</span>`;
             }
-        }, CONFIG.HEARTBEAT_INTERVAL);
-    }
+        });
 
-    function stopHeartbeat() {
-        if (state.heartbeatTimer) {
-            clearInterval(state.heartbeatTimer);
-            state.heartbeatTimer = null;
-        }
-    }
-
-    function checkExistingPlayer() {
-        const roomKey = getStorageKey(state.roomId + '_room');
-        try {
-            const roomData = JSON.parse(localStorage.getItem(roomKey));
-            if (roomData && roomData.playerX && roomData.playerX !== state.playerId) {
-                assignSymbols('O');
-                showScreen('game');
-                updateStatus('Соперник найден! Вы играете за ◯');
-                broadcast({ type: 'join_ack', playerId: state.playerId });
-            } else {
-                assignSymbols('X');
-                saveRoomState();
-                showScreen('waiting');
-                updateWaitingStatus('Ожидание второго игрока... Откройте эту страницу в другой вкладке');
+        state.peer.on('connection', (conn) => {
+            // Кто-то подключился к нам (мы Host)
+            if (state.conn) {
+                conn.close(); // Только один соперник
+                return;
             }
-        } catch(e) {
-            assignSymbols('X');
-            saveRoomState();
-            showScreen('waiting');
-            updateWaitingStatus('Ожидание второго игрока...');
+            setupConnection(conn);
+            state.mode = 'host';
+            state.mySymbol = 'X';
+            startGameUI();
+        });
+
+        state.peer.on('error', (err) => {
+            console.error('PeerJS Error:', err);
+            alert('Ошибка соединения: ' + err.type);
+        });
+    }
+
+    function setupConnection(conn) {
+        state.conn = conn;
+        
+        conn.on('open', () => {
+            console.log('Connected to peer');
+            if (state.mode === 'peer') {
+                startGameUI();
+            }
+        });
+
+        conn.on('data', (data) => {
+            handleNetworkData(data);
+        });
+
+        conn.on('close', () => {
+            onOpponentLeft();
+        });
+    }
+
+    function handleNetworkData(data) {
+        if (data.type === 'move') {
+            applyMove(data.index, state.opponentSymbol);
+        } else if (data.type === 'restart_request') {
+            if (confirm('Соперник предлагает реванш!')) {
+                send({ type: 'restart_accept' });
+                resetGame();
+            }
+        } else if (data.type === 'restart_accept') {
+            resetGame();
         }
     }
 
-    function saveRoomState() {
-        const roomKey = getStorageKey(state.roomId + '_room');
-        const data = {
-            playerX: state.mySymbol === 'X' ? state.playerId : null,
-            playerO: state.mySymbol === 'O' ? state.playerId : null,
-            updatedAt: Date.now()
-        };
-        try { localStorage.setItem(roomKey, JSON.stringify(data)); } catch(e) {}
-    }
-
-    function onOpponentJoined(msg) {
-        if (state.screen === 'waiting' && state.mySymbol === 'X') {
-            showScreen('game');
-            updateStatus('Соперник подключился! Ваш ход ✕');
-            state.lastOpponentHeartbeat = Date.now();
+    function send(data) {
+        if (state.conn && state.conn.open) {
+            state.conn.send(data);
         }
-    }
-
-    function assignSymbols(mySymbol) {
-        state.mySymbol = mySymbol;
-        state.opponentSymbol = mySymbol === 'X' ? 'O' : 'X';
     }
 
     // ==================== ИГРОВАЯ ЛОГИКА ====================
-    function makeMove(index) {
-        if (state.board[index] || state.gameOver) return;
-        if (state.currentTurn !== state.mySymbol && !state.botMode) return;
-        if (state.botMode && state.currentTurn !== 'X') return;
-
-        applyMove(index, state.mySymbol);
-
-        if (state.mode === 'multi') {
-            broadcast({ type: 'move', index });
-        } else if (state.botMode && !state.gameOver) {
-            setTimeout(() => {
-                const botIndex = getBotMove([...state.board], 'O');
-                if (botIndex !== undefined) {
-                    applyMove(botIndex, 'O');
-                }
-            }, CONFIG.BOT_DELAY_MIN + Math.random() * (CONFIG.BOT_DELAY_MAX - CONFIG.BOT_DELAY_MIN));
-        }
+    function createRoom() {
+        state.mode = 'host';
+        state.mySymbol = 'X';
+        state.opponentSymbol = 'O';
+        showScreen('waiting');
+        // Ждём события 'open' от PeerJS, чтобы показать ID
     }
 
-    function onOpponentMove(index) {
+    function joinRoom(id) {
+        if (!id) return alert('Введите ID комнаты');
+        state.mode = 'peer';
+        state.mySymbol = 'O';
+        state.opponentSymbol = 'X';
+        
+        const conn = state.peer.connect(id);
+        setupConnection(conn);
+        showScreen('waiting');
+        updateWaitingStatus('Подключение к сопернику...');
+    }
+
+    function makeMove(index) {
         if (state.board[index] || state.gameOver) return;
-        applyMove(index, state.opponentSymbol);
+        if (state.currentTurn !== state.mySymbol) return;
+
+        applyMove(index, state.mySymbol);
+        send({ type: 'move', index });
     }
 
     function applyMove(index, symbol) {
@@ -277,41 +197,24 @@
             state.gameOver = true;
             state.winner = result.winner;
             state.winLine = result.line;
-            if (result.winner !== 'draw') {
-                state.scores[result.winner]++;
-            }
+            if (result.winner !== 'draw') state.scores[result.winner]++;
             renderBoard();
             updateScores();
             showGameResult();
         } else {
             state.currentTurn = symbol === 'X' ? 'O' : 'X';
             updateTurnIndicator();
-            updateStatus(state.currentTurn === state.mySymbol 
-                ? 'Ваш ход' 
-                : 'Ход соперника...');
+            updateStatus(state.currentTurn === state.mySymbol ? 'Ваш ход' : 'Ход соперника...');
         }
     }
 
     function requestRestart() {
-        if (state.mode === 'multi') {
-            broadcast({ type: 'restart_request' });
-            updateStatus('Запрос на реванш отправлен...');
-            document.getElementById('btn-restart').disabled = true;
+        if (state.mode === 'bot') {
+            resetGame();
         } else {
-            resetGame();
+            send({ type: 'restart_request' });
+            updateStatus('Запрос на реванш отправлен...');
         }
-    }
-
-    function onRestartRequest() {
-        updateStatus('Соперник предлагает реванш!');
-        setTimeout(() => {
-            broadcast({ type: 'restart_accept' });
-            resetGame();
-        }, 500);
-    }
-
-    function onRestartAccept() {
-        resetGame();
     }
 
     function resetGame() {
@@ -323,58 +226,58 @@
         renderBoard();
         updateTurnIndicator();
         document.getElementById('btn-restart').disabled = true;
-        
-        if (state.mySymbol === 'X' || state.botMode) {
-            updateStatus('Новая партия! Ваш ход ✕');
-        } else {
-            updateStatus('Новая партия! Ожидание хода соперника...');
-        }
+        updateStatus(state.mySymbol === 'X' ? 'Новая партия! Ваш ход ✕' : 'Новая партия! Ход соперника...');
     }
 
     function onOpponentLeft() {
-        stopHeartbeat();
-        state.mode = null;
+        state.conn = null;
         showScreen('connect');
         updateConnectStatus('Соперник отключился');
-        cleanupRoom();
     }
 
     function leaveGame() {
-        if (state.mode === 'multi') {
-            broadcast({ type: 'leave' });
-            stopHeartbeat();
-            cleanupRoom();
-        }
-        if (state.channel) {
-            state.channel.close();
-            state.channel = null;
-        }
-        window.removeEventListener('storage', onStorageEvent);
-        
-        state.mode = null;
-        state.roomId = null;
-        state.mySymbol = null;
+        if (state.conn) state.conn.close();
+        if (state.peer) state.peer.destroy();
+        window.location.reload(); // Простой способ сбросить всё
+    }
+
+    // ==================== BOT MODE ====================
+    function startBotGame() {
+        state.mode = 'bot';
+        state.botMode = true;
+        state.mySymbol = 'X';
+        state.opponentSymbol = 'O';
         state.board = Array(9).fill(null);
+        state.currentTurn = 'X';
         state.gameOver = false;
-        state.winner = null;
-        state.scores = { X: 0, O: 0 };
-        
-        showScreen('connect');
-        updateConnectStatus('Нажмите «Найти соперника» и откройте эту страницу во второй вкладке');
+        showScreen('game');
+        document.getElementById('name-o').textContent = 'Бот 🤖';
+        updateStatus('Ваш ход ✕');
+        renderBoard();
+        updateTurnIndicator();
     }
 
-    function cleanupRoom() {
-        if (state.roomId) {
-            const roomKey = getStorageKey(state.roomId + '_room');
-            try { localStorage.removeItem(roomKey); } catch(e) {}
-        }
+    function makeBotMove() {
+        setTimeout(() => {
+            const idx = getBotMove([...state.board], 'O');
+            if (idx !== undefined) applyMove(idx, 'O');
+        }, 500 + Math.random() * 500);
     }
 
-    // ==================== РЕНДЕРИНГ ====================
+    // ==================== UI RENDERING ====================
     function showScreen(name) {
         state.screen = name;
         document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
         document.getElementById('screen-' + name).classList.add('active');
+    }
+
+    function startGameUI() {
+        showScreen('game');
+        document.getElementById('name-x').textContent = state.mode === 'host' ? 'Вы (✕)' : 'Соперник (✕)';
+        document.getElementById('name-o').textContent = state.mode === 'host' ? 'Соперник (◯)' : 'Вы (◯)';
+        updateStatus(state.mySymbol === 'X' ? 'Ваш ход ✕' : 'Ход соперника...');
+        renderBoard();
+        updateTurnIndicator();
     }
 
     function renderBoard() {
@@ -390,11 +293,11 @@
                 cell.disabled = true;
             }
 
-            if (state.winLine && state.winLine.includes(i)) {
-                cell.classList.add('win');
-            }
-
-            if (state.gameOver) {
+            if (state.winLine && state.winLine.includes(i)) cell.classList.add('win');
+            if (state.gameOver) cell.disabled = true;
+            
+            // Блокируем клетки, если не наш ход в мультиплеере
+            if (state.mode !== 'bot' && state.currentTurn !== state.mySymbol && !state.gameOver) {
                 cell.disabled = true;
             }
         });
@@ -417,89 +320,69 @@
         document.getElementById('score-o').textContent = state.scores.O;
     }
 
-    function updateStatus(text) {
-        document.getElementById('game-status').textContent = text;
-    }
-
-    function updateWaitingStatus(text) {
-        document.getElementById('status-waiting').textContent = text;
-    }
-
-    function updateConnectStatus(text) {
-        document.getElementById('status-connect').textContent = text;
-    }
+    function updateStatus(text) { document.getElementById('game-status').textContent = text; }
+    function updateWaitingStatus(text) { document.getElementById('status-waiting').textContent = text; }
+    function updateConnectStatus(text) { document.getElementById('status-connect').textContent = text; }
 
     function showGameResult() {
         document.getElementById('btn-restart').disabled = false;
-        if (state.winner === 'draw') {
-            updateStatus('Ничья! 🤝');
-        } else if (state.winner === state.mySymbol) {
-            updateStatus('Вы победили! 🎉');
-        } else if (state.botMode && state.winner === 'O') {
-            updateStatus('Бот победил! 🤖');
-        } else {
-            updateStatus('Соперник победил! 😔');
-        }
+        if (state.winner === 'draw') updateStatus('Ничья! 🤝');
+        else if (state.winner === state.mySymbol) updateStatus('Вы победили! 🎉');
+        else if (state.botMode && state.winner === 'O') updateStatus('Бот победил! 🤖');
+        else updateStatus('Соперник победил! 😔');
     }
 
-    // ==================== ИНИЦИАЛИЗАЦИЯ ====================
-    function init() {
+    // ==================== INIT ====================
+    async function init() {
+        await initPeerJS();
+
+        // Кнопка "Найти соперника" теперь работает как "Создать комнату"
+        document.getElementById('btn-find').addEventListener('click', () => {
+            createRoom();
+        });
+
+        // Добавим поле для ввода ID, если его нет в HTML, или используем prompt для простоты
+        // Для удобства добавим логику: если в URL есть ?join=ID, то сразу подключаемся
         const params = new URLSearchParams(window.location.search);
-        const urlRoom = params.get('room');
-        if (urlRoom) {
-            document.getElementById('room-name').value = urlRoom;
+        const joinId = params.get('join');
+        if (joinId) {
+            joinRoom(joinId);
         }
 
-        document.getElementById('btn-find').addEventListener('click', () => {
-            const room = document.getElementById('room-name').value.trim() || 'test-room';
-            initMultiplayer(room);
+        // Обработчик для кнопки "Присоединиться" (можно добавить в HTML или использовать prompt)
+        // Пока сделаем через prompt для теста, или можно добавить кнопку в HTML
+        const btnJoin = document.createElement('button');
+        btnJoin.textContent = 'Присоединиться по ID';
+        btnJoin.className = 'btn btn-secondary';
+        btnJoin.style.marginTop = '10px';
+        btnJoin.addEventListener('click', () => {
+            const id = prompt('Введите ID комнаты соперника:');
+            if (id) joinRoom(id);
         });
+        document.querySelector('.room-input').after(btnJoin);
 
-        document.getElementById('btn-bot').addEventListener('click', () => {
-            state.mode = 'bot';
-            state.botMode = true;
-            assignSymbols('X');
-            showScreen('game');
-            document.getElementById('name-o').textContent = 'Бот 🤖';
-            updateStatus('Ваш ход ✕');
-            renderBoard();
-            updateTurnIndicator();
-        });
-
+        document.getElementById('btn-bot').addEventListener('click', startBotGame);
         document.getElementById('btn-cancel').addEventListener('click', () => {
-            if (state.channel) {
-                broadcast({ type: 'leave' });
-                state.channel.close();
-                state.channel = null;
-            }
-            stopHeartbeat();
-            cleanupRoom();
-            state.mode = null;
-            state.roomId = null;
-            showScreen('connect');
+            if (state.peer) state.peer.destroy();
+            window.location.reload();
         });
-
         document.getElementById('btn-restart').addEventListener('click', requestRestart);
         document.getElementById('btn-leave').addEventListener('click', leaveGame);
 
         document.querySelectorAll('.cell').forEach(cell => {
             cell.addEventListener('click', () => {
-                makeMove(parseInt(cell.dataset.index));
+                const index = parseInt(cell.dataset.index);
+                if (state.mode === 'bot' && state.currentTurn === 'X') {
+                    applyMove(index, 'X');
+                    if (!state.gameOver) makeBotMove();
+                } else if (state.mode !== 'bot') {
+                    makeMove(index);
+                }
             });
         });
-
-        window.addEventListener('beforeunload', () => {
-            if (state.mode === 'multi') {
-                broadcast({ type: 'leave' });
-                cleanupRoom();
-            }
-        });
     }
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', init);
-    } else {
-        init();
-    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
 
 })();
