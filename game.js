@@ -1,5 +1,6 @@
 /**
  * Крестики-Нолики: P2P Мультиплеер через WebRTC (PeerJS)
+ * Полный код без сокращений, все ошибки выводятся целиком
  */
 (function() {
     'use strict';
@@ -28,7 +29,7 @@
         return Math.random().toString(36).substring(2, 8);
     }
 
-    // ==================== WIN CHECK ====================
+    // ==================== ПРОВЕРКА ПОБЕДЫ ====================
     const WIN_LINES = [
         [0,1,2], [3,4,5], [6,7,8],
         [0,3,6], [1,4,7], [2,5,8],
@@ -37,9 +38,11 @@
 
     function checkWinner(board) {
         for (const line of WIN_LINES) {
-            const [a, b, c] = line;
+            const a = line[0];
+            const b = line[1];
+            const c = line[2];
             if (board[a] && board[a] === board[b] && board[a] === board[c]) {
-                return { winner: board[a], line };
+                return { winner: board[a], line: line };
             }
         }
         if (board.every(cell => cell !== null)) {
@@ -48,52 +51,80 @@
         return null;
     }
 
-    // ==================== BOT AI ====================
+    // ==================== ИИ БОТА ====================
     function getBotMove(board, symbol) {
         const opponent = symbol === 'X' ? 'O' : 'X';
-        // 1. Победа
+        
+        // 1. Проверяем выигрышный ход
         for (let i = 0; i < 9; i++) {
             if (!board[i]) {
                 board[i] = symbol;
-                if (checkWinner(board)?.winner === symbol) { board[i] = null; return i; }
+                const result = checkWinner(board);
+                if (result && result.winner === symbol) { 
+                    board[i] = null; 
+                    return i; 
+                }
                 board[i] = null;
             }
         }
-        // 2. Блокировка
+        
+        // 2. Проверяем блокировку соперника
         for (let i = 0; i < 9; i++) {
             if (!board[i]) {
                 board[i] = opponent;
-                if (checkWinner(board)?.winner === opponent) { board[i] = null; return i; }
+                const result = checkWinner(board);
+                if (result && result.winner === opponent) { 
+                    board[i] = null; 
+                    return i; 
+                }
                 board[i] = null;
             }
         }
-        // 3. Центр
+        
+        // 3. Занимаем центр
         if (!board[4]) return 4;
-        // 4. Случайный
-        const empty = board.map((v, i) => v === null ? i : null).filter(v => v !== null);
-        return empty[Math.floor(Math.random() * empty.length)];
+        
+        // 4. Случайный свободный ход
+        const empty = [];
+        for (let i = 0; i < 9; i++) {
+            if (board[i] === null) empty.push(i);
+        }
+        if (empty.length > 0) {
+            return empty[Math.floor(Math.random() * empty.length)];
+        }
+        return undefined;
     }
 
     // ==================== P2P ЛОГИКА ====================
     async function initPeerJS() {
         return new Promise((resolve, reject) => {
-            if (window.Peer) { resolve(); return; }
+            if (window.Peer) { 
+                resolve(); 
+                return; 
+            }
             const script = document.createElement('script');
             script.src = 'https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js';
             script.onload = () => resolve();
-            script.onerror = () => reject(new Error('Не удалось загрузить PeerJS'));
+            script.onerror = () => reject(new Error('Не удалось загрузить библиотеку PeerJS. Проверьте интернет-соединение.'));
             document.head.appendChild(script);
         });
     }
 
     function createPeer() {
-        state.peer = new Peer(generateId(), {
-            host: 'peerjs-server.herokuapp.com',
-            port: 443,
-            path: '/',
-            secure: true,
-            debug: 1
-        });
+        try {
+            state.peer = new Peer(generateId(), {
+                host: 'peerjs-server.herokuapp.com',
+                port: 443,
+                path: '/',
+                secure: true,
+                debug: 1
+            });
+        } catch (err) {
+            alert('Ошибка создания Peer объекта: ' + String(err));
+            state.isConnecting = false;
+            showScreen('connect');
+            return;
+        }
 
         state.peer.on('open', (id) => {
             state.myId = id;
@@ -101,14 +132,17 @@
             
             if (state.screen === 'waiting') {
                 document.getElementById('status-waiting').innerHTML = 
-                    `Ожидание соперника...<br><b style="color:#e94560; font-size:1.3em; user-select:text">${id}</b><br><small>Скопируйте и отправьте другу</small>`;
+                    'Ожидание соперника...<br><b style="color:#e94560; font-size:1.3em; user-select:text">' + id + '</b><br><small>Скопируйте и отправьте другу</small>';
             } else {
-                updateConnectStatus(`ID создан: ${id}`);
+                updateConnectStatus('ID создан: ' + id);
             }
         });
 
         state.peer.on('connection', (conn) => {
-            if (state.conn && state.conn.open) { conn.close(); return; }
+            if (state.conn && state.conn.open) { 
+                conn.close(); 
+                return; 
+            }
             setupConnection(conn);
             state.mode = 'host';
             state.mySymbol = 'X';
@@ -118,15 +152,27 @@
 
         state.peer.on('error', (err) => {
             console.error('PeerJS Error:', err);
+            let errorMessage = 'Ошибка PeerJS: ';
             if (err.type === 'network') {
-                alert('Ошибка сети: сигнальный сервер недоступен. Проверьте интернет или попробуйте позже.');
+                errorMessage += 'Ошибка сети: сигнальный сервер недоступен. Проверьте интернет-соединение или попробуйте позже. Детали: ' + JSON.stringify(err);
             } else if (err.type === 'unavailable-id') {
+                errorMessage += 'ID занят, пересоздаём... Детали: ' + JSON.stringify(err);
                 state.peer.destroy();
                 setTimeout(() => createPeer(), 1000);
+                return;
+            } else if (err.type === 'browser-incompatible') {
+                errorMessage += 'Ваш браузер не поддерживает WebRTC. Используйте Chrome, Firefox или Edge. Детали: ' + JSON.stringify(err);
+            } else if (err.type === 'invalid-key') {
+                errorMessage += 'Неверный ключ API. Детали: ' + JSON.stringify(err);
+            } else if (err.type === 'server-error') {
+                errorMessage += 'Ошибка сервера PeerJS. Попробуйте позже. Детали: ' + JSON.stringify(err);
             } else {
-                alert('Ошибка: ' + err.type);
+                errorMessage += err.type + '. Полная ошибка: ' + JSON.stringify(err);
             }
+            alert(errorMessage);
             state.isConnecting = false;
+            showScreen('connect');
+            updateConnectStatus('Произошла ошибка. Попробуйте снова.');
         });
     }
 
@@ -134,56 +180,109 @@
         state.conn = conn;
         
         conn.on('open', () => {
-            if (state.mode === 'peer') startGameUI();
+            console.log('Connected to peer successfully');
+            if (state.mode === 'peer') {
+                startGameUI();
+            }
         });
 
-        conn.on('data', (data) => handleNetworkData(data));
-        conn.on('close', () => onOpponentLeft());
-        conn.on('error', (err) => console.error('Conn error:', err));
+        conn.on('data', (data) => {
+            handleNetworkData(data);
+        });
+
+        conn.on('close', () => {
+            onOpponentLeft();
+        });
+
+        conn.on('error', (err) => {
+            console.error('Connection error:', err);
+            alert('Ошибка соединения с соперником: ' + JSON.stringify(err));
+            onOpponentLeft();
+        });
     }
 
     function handleNetworkData(data) {
-        if (data.type === 'move') applyMove(data.index, state.opponentSymbol);
-        else if (data.type === 'restart_request') {
-            if (confirm('Соперник предлагает реванш!')) {
+        if (data.type === 'move') {
+            applyMove(data.index, state.opponentSymbol);
+        } else if (data.type === 'restart_request') {
+            const confirmRestart = confirm('Соперник предлагает реванш! Согласны?');
+            if (confirmRestart) {
                 send({ type: 'restart_accept' });
                 resetGame();
             }
-        } else if (data.type === 'restart_accept') resetGame();
+        } else if (data.type === 'restart_accept') {
+            resetGame();
+        } else {
+            console.warn('Получено неизвестное сообщение:', data);
+        }
     }
 
     function send(data) {
-        if (state.conn && state.conn.open) state.conn.send(data);
+        if (state.conn && state.conn.open) {
+            state.conn.send(data);
+        } else {
+            console.warn('Попытка отправки данных при закрытом соединении');
+        }
     }
 
     // ==================== ИГРОВАЯ ЛОГИКА ====================
     function createRoom() {
-        if (state.isConnecting) return;
+        if (state.isConnecting) {
+            alert('Уже идёт подключение, подождите...');
+            return;
+        }
         state.isConnecting = true;
         state.mode = 'host';
+        state.mySymbol = 'X';
+        state.opponentSymbol = 'O';
         showScreen('waiting');
         updateWaitingStatus('Создание комнаты...');
         createPeer();
     }
 
     function joinRoom(id) {
-        if (!id || state.isConnecting) return;
+        if (!id || id.trim() === '') {
+            alert('Введите корректный ID комнаты');
+            return;
+        }
+        if (state.isConnecting) {
+            alert('Уже идёт подключение, подождите...');
+            return;
+        }
         state.isConnecting = true;
         state.mode = 'peer';
         state.mySymbol = 'O';
         state.opponentSymbol = 'X';
         
         showScreen('waiting');
-        updateWaitingStatus('Подключение...');
+        updateWaitingStatus('Подключение к сопернику...');
         
-        const conn = state.peer.connect(id);
-        setupConnection(conn);
+        try {
+            const conn = state.peer.connect(id.trim());
+            setupConnection(conn);
+        } catch (err) {
+            alert('Ошибка подключения к комнате: ' + String(err));
+            state.isConnecting = false;
+            showScreen('connect');
+        }
     }
 
     function makeMove(index) {
-        if (state.board[index] || state.gameOver || state.currentTurn !== state.mySymbol) return;
+        if (state.board[index] !== null) {
+            console.warn('Попытка хода в занятую клетку:', index);
+            return;
+        }
+        if (state.gameOver) {
+            console.warn('Попытка хода после окончания игры');
+            return;
+        }
+        if (state.currentTurn !== state.mySymbol) {
+            console.warn('Попытка хода не в свой ход');
+            return;
+        }
+
         applyMove(index, state.mySymbol);
-        send({ type: 'move', index });
+        send({ type: 'move', index: index });
     }
 
     function applyMove(index, symbol) {
@@ -195,7 +294,9 @@
             state.gameOver = true;
             state.winner = result.winner;
             state.winLine = result.line;
-            if (result.winner !== 'draw') state.scores[result.winner]++;
+            if (result.winner !== 'draw') {
+                state.scores[result.winner]++;
+            }
             renderBoard();
             updateScores();
             showGameResult();
@@ -207,10 +308,11 @@
     }
 
     function requestRestart() {
-        if (state.mode === 'bot') resetGame();
-        else {
+        if (state.mode === 'bot') {
+            resetGame();
+        } else {
             send({ type: 'restart_request' });
-            updateStatus('Запрос отправлен...');
+            updateStatus('Запрос на реванш отправлен...');
         }
     }
 
@@ -229,17 +331,29 @@
     function onOpponentLeft() {
         state.conn = null;
         showScreen('connect');
-        updateConnectStatus('Соперник отключился');
+        updateConnectStatus('Соперник отключился. Нажмите "Создать комнату" для новой игры.');
         state.isConnecting = false;
     }
 
     function leaveGame() {
-        if (state.conn) state.conn.close();
-        if (state.peer) state.peer.destroy();
+        if (state.conn) {
+            try {
+                state.conn.close();
+            } catch (err) {
+                console.warn('Ошибка закрытия соединения:', err);
+            }
+        }
+        if (state.peer) {
+            try {
+                state.peer.destroy();
+            } catch (err) {
+                console.warn('Ошибка уничтожения peer:', err);
+            }
+        }
         window.location.reload();
     }
 
-    // ==================== BOT MODE ====================
+    // ==================== РЕЖИМ С БОТОМ ====================
     function startBotGame() {
         state.mode = 'bot';
         state.botMode = true;
@@ -248,6 +362,8 @@
         state.board = Array(9).fill(null);
         state.currentTurn = 'X';
         state.gameOver = false;
+        state.winner = null;
+        state.winLine = null;
         showScreen('game');
         document.getElementById('name-o').textContent = 'Бот 🤖';
         updateStatus('Ваш ход ✕');
@@ -258,21 +374,36 @@
     function makeBotMove() {
         setTimeout(() => {
             const idx = getBotMove([...state.board], 'O');
-            if (idx !== undefined) applyMove(idx, 'O');
+            if (idx !== undefined) {
+                applyMove(idx, 'O');
+            }
         }, 500 + Math.random() * 500);
     }
 
-    // ==================== UI RENDERING ====================
+    // ==================== РЕНДЕРИНГ ИНТЕРФЕЙСА ====================
     function showScreen(name) {
         state.screen = name;
-        document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
-        document.getElementById('screen-' + name).classList.add('active');
+        const screens = document.querySelectorAll('.screen');
+        for (let i = 0; i < screens.length; i++) {
+            screens[i].classList.remove('active');
+        }
+        const targetScreen = document.getElementById('screen-' + name);
+        if (targetScreen) {
+            targetScreen.classList.add('active');
+        } else {
+            console.error('Экран не найден:', name);
+        }
     }
 
     function startGameUI() {
         showScreen('game');
-        document.getElementById('name-x').textContent = state.mode === 'host' ? 'Вы (✕)' : 'Соперник (✕)';
-        document.getElementById('name-o').textContent = state.mode === 'host' ? 'Соперник (◯)' : 'Вы (◯)';
+        if (state.mode === 'host') {
+            document.getElementById('name-x').textContent = 'Вы (✕)';
+            document.getElementById('name-o').textContent = 'Соперник (◯)';
+        } else {
+            document.getElementById('name-x').textContent = 'Соперник (✕)';
+            document.getElementById('name-o').textContent = 'Вы (◯)';
+        }
         updateStatus(state.mySymbol === 'X' ? 'Ваш ход ✕' : 'Ход соперника...');
         renderBoard();
         updateTurnIndicator();
@@ -281,29 +412,46 @@
 
     function renderBoard() {
         const cells = document.querySelectorAll('.cell');
-        cells.forEach((cell, i) => {
+        for (let i = 0; i < cells.length; i++) {
+            const cell = cells[i];
             cell.textContent = '';
             cell.className = 'cell';
             cell.disabled = false;
 
-            if (state.board[i]) {
+            if (state.board[i] !== null) {
                 cell.textContent = state.board[i] === 'X' ? '✕' : '◯';
                 cell.classList.add(state.board[i].toLowerCase());
                 cell.disabled = true;
             }
 
-            if (state.winLine && state.winLine.includes(i)) cell.classList.add('win');
-            if (state.gameOver) cell.disabled = true;
+            if (state.winLine && state.winLine.includes(i)) {
+                cell.classList.add('win');
+            }
+            if (state.gameOver) {
+                cell.disabled = true;
+            }
             
             if (state.mode !== 'bot' && state.currentTurn !== state.mySymbol && !state.gameOver) {
                 cell.disabled = true;
             }
-        });
+        }
     }
 
     function updateTurnIndicator() {
-        document.getElementById('indicator-x').classList.toggle('active', state.currentTurn === 'X');
-        document.getElementById('indicator-o').classList.toggle('active', state.currentTurn === 'O');
+        const indX = document.getElementById('indicator-x');
+        const indO = document.getElementById('indicator-o');
+        if (!state.gameOver) {
+            if (state.currentTurn === 'X') {
+                indX.classList.add('active');
+                indO.classList.remove('active');
+            } else {
+                indX.classList.remove('active');
+                indO.classList.add('active');
+            }
+        } else {
+            indX.classList.remove('active');
+            indO.classList.remove('active');
+        }
     }
 
     function updateScores() {
@@ -311,60 +459,99 @@
         document.getElementById('score-o').textContent = state.scores.O;
     }
 
-    function updateStatus(text) { document.getElementById('game-status').textContent = text; }
-    function updateWaitingStatus(text) { document.getElementById('status-waiting').textContent = text; }
-    function updateConnectStatus(text) { document.getElementById('status-connect').textContent = text; }
+    function updateStatus(text) { 
+        document.getElementById('game-status').textContent = text; 
+    }
+    
+    function updateWaitingStatus(text) { 
+        document.getElementById('status-waiting').textContent = text; 
+    }
+    
+    function updateConnectStatus(text) { 
+        document.getElementById('status-connect').textContent = text; 
+    }
 
     function showGameResult() {
         document.getElementById('btn-restart').disabled = false;
-        if (state.winner === 'draw') updateStatus('Ничья! 🤝');
-        else if (state.winner === state.mySymbol) updateStatus('Вы победили! 🎉');
-        else if (state.botMode && state.winner === 'O') updateStatus('Бот победил! 🤖');
-        else updateStatus('Соперник победил! 😔');
+        if (state.winner === 'draw') {
+            updateStatus('Ничья! 🤝');
+        } else if (state.winner === state.mySymbol) {
+            updateStatus('Вы победили! 🎉');
+        } else if (state.botMode && state.winner === 'O') {
+            updateStatus('Бот победил! 🤖');
+        } else {
+            updateStatus('Соперник победил! 😔');
+        }
     }
 
-    // ==================== INIT ====================
+    // ==================== ИНИЦИАЛИЗАЦИЯ ====================
     async function init() {
         try {
             await initPeerJS();
             createPeer();
         } catch (e) {
-            updateConnectStatus('Ошибка загрузки библиотеки');
+            alert('Ошибка инициализации PeerJS: ' + String(e));
+            updateConnectStatus('Ошибка загрузки библиотеки. Обновите страницу.');
         }
 
         const params = new URLSearchParams(window.location.search);
         const joinId = params.get('join');
-        if (joinId) setTimeout(() => joinRoom(joinId), 1000);
+        if (joinId) {
+            setTimeout(() => joinRoom(joinId), 1000);
+        }
 
         document.getElementById('btn-find').addEventListener('click', createRoom);
         
         document.getElementById('btn-join').addEventListener('click', () => {
             const id = prompt('Введите ID комнаты соперника:');
-            if (id) joinRoom(id.trim());
+            if (id && id.trim() !== '') {
+                joinRoom(id.trim());
+            } else {
+                alert('ID не введён или пустой');
+            }
         });
 
         document.getElementById('btn-bot').addEventListener('click', startBotGame);
+        
         document.getElementById('btn-cancel').addEventListener('click', () => {
-            if (state.peer) state.peer.destroy();
+            if (state.peer) {
+                try {
+                    state.peer.destroy();
+                } catch (err) {
+                    console.warn('Ошибка при отмене:', err);
+                }
+            }
             window.location.reload();
         });
+        
         document.getElementById('btn-restart').addEventListener('click', requestRestart);
         document.getElementById('btn-leave').addEventListener('click', leaveGame);
 
-        document.querySelectorAll('.cell').forEach(cell => {
-            cell.addEventListener('click', () => {
-                const index = parseInt(cell.dataset.index);
+        const cells = document.querySelectorAll('.cell');
+        for (let i = 0; i < cells.length; i++) {
+            cells[i].addEventListener('click', () => {
+                const index = parseInt(cells[i].dataset.index);
+                if (isNaN(index)) {
+                    console.error('Некорректный индекс клетки');
+                    return;
+                }
+                
                 if (state.mode === 'bot' && state.currentTurn === 'X') {
                     applyMove(index, 'X');
-                    if (!state.gameOver) makeBotMove();
+                    if (!state.gameOver) {
+                        makeBotMove();
+                    }
                 } else if (state.mode !== 'bot') {
                     makeMove(index);
                 }
             });
-        });
+        }
     }
 
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-    else init();
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
 
 })();
