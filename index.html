@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Крестики-Нолики | Мультиплеер</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="app">
+        <!-- Экран подключения -->
+        <div id="screen-connect" class="screen active">
+            <h1>Крестики-Нолики</h1>
+            <p class="subtitle">Мультиплеер через BroadcastChannel + localStorage</p>
+            
+            <div class="room-input">
+                <label for="room-name">Комната:</label>
+                <input type="text" id="room-name" value="test-room" maxlength="20" autocomplete="off">
+            </div>
+            
+            <button id="btn-find" class="btn btn-primary">Найти соперника</button>
+            <button id="btn-bot" class="btn btn-secondary">Играть с ботом</button>
+            
+            <div id="status-connect" class="status">Нажмите «Найти соперника» и откройте эту страницу во второй вкладке</div>
+        </div>
+
+        <!-- Экран ожидания -->
+        <div id="screen-waiting" class="screen">
+            <h2>Ожидание соперника...</h2>
+            <div class="spinner"></div>
+            <p id="status-waiting">Подключение к комнате...</p>
+            <button id="btn-cancel" class="btn btn-secondary">Отмена</button>
+        </div>
+
+        <!-- Экран игры -->
+        <div id="screen-game" class="screen">
+            <div class="game-header">
+                <div class="player-info player-x">
+                    <span class="symbol">✕</span>
+                    <span id="name-x">Игрок 1</span>
+                    <span id="indicator-x" class="turn-indicator"></span>
+                </div>
+                <div class="score-board">
+                    <span id="score-x">0</span> : <span id="score-o">0</span>
+                </div>
+                <div class="player-info player-o">
+                    <span id="indicator-o" class="turn-indicator"></span>
+                    <span id="name-o">Игрок 2</span>
+                    <span class="symbol">◯</span>
+                </div>
+            </div>
+
+            <div id="board" class="board">
+                <button class="cell" data-index="0"></button>
+                <button class="cell" data-index="1"></button>
+                <button class="cell" data-index="2"></button>
+                <button class="cell" data-index="3"></button>
+                <button class="cell" data-index="4"></button>
+                <button class="cell" data-index="5"></button>
+                <button class="cell" data-index="6"></button>
+                <button class="cell" data-index="7"></button>
+                <button class="cell" data-index="8"></button>
+            </div>
+
+            <div id="game-status" class="status"></div>
+
+            <div class="game-controls">
+                <button id="btn-restart" class="btn btn-primary" disabled>Реванш</button>
+                <button id="btn-leave" class="btn btn-secondary">Выйти</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="game.js"></script>
+</body>
+</html>
