@@ -1,6 +1,6 @@
 /**
  * Крестики-Нолики: P2P Мультиплеер через WebRTC (PeerJS)
- * Полный код без сокращений, все ошибки выводятся целиком
+ * Версия с официальным сервером PeerJS Cloud и полной диагностикой
  */
 (function() {
     'use strict';
@@ -112,12 +112,14 @@
 
     function createPeer() {
         try {
+            // Официальная конфигурация PeerJS Cloud с явным ключом
             state.peer = new Peer(generateId(), {
-                host: 'peerjs-server.herokuapp.com',
+                host: '0.peerjs.com',
                 port: 443,
                 path: '/',
+                key: 'peerjs', // Критически важный параметр для официального сервера
                 secure: true,
-                debug: 1
+                debug: 3 // Максимальный уровень отладки
             });
         } catch (err) {
             alert('Ошибка создания Peer объекта: ' + String(err));
@@ -153,6 +155,8 @@
         state.peer.on('error', (err) => {
             console.error('PeerJS Error:', err);
             let errorMessage = 'Ошибка PeerJS: ';
+            
+            // Полная диагностика всех типов ошибок
             if (err.type === 'network') {
                 errorMessage += 'Ошибка сети: сигнальный сервер недоступен. Проверьте интернет-соединение или попробуйте позже. Детали: ' + JSON.stringify(err);
             } else if (err.type === 'unavailable-id') {
@@ -166,9 +170,12 @@
                 errorMessage += 'Неверный ключ API. Детали: ' + JSON.stringify(err);
             } else if (err.type === 'server-error') {
                 errorMessage += 'Ошибка сервера PeerJS. Попробуйте позже. Детали: ' + JSON.stringify(err);
+            } else if (err.type === 'ssl-unavailable') {
+                errorMessage += 'SSL недоступен. Детали: ' + JSON.stringify(err);
             } else {
                 errorMessage += err.type + '. Полная ошибка: ' + JSON.stringify(err);
             }
+            
             alert(errorMessage);
             state.isConnecting = false;
             showScreen('connect');
