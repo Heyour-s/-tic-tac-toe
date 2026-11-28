@@ -1,6 +1,6 @@
 /**
- * Крестики-Нолики: P2P Мультиплеер через WebRTC (PeerJS)
- * Версия с официальным сервером PeerJS Cloud и полной диагностикой
+ * Крестики-Нолики: P2P Мультиплеер через Metered Realtime
+ * Стабильный сигнальный сервер + встроенный TURN
  */
 (function() {
     'use strict';
@@ -17,7 +17,7 @@
         winner: null,
         winLine: null,
         scores: { X: 0, O: 0 },
-        peer: null,
+        realtime: null,
         conn: null,
         myId: null,
         botMode: false,
@@ -55,7 +55,7 @@
     function getBotMove(board, symbol) {
         const opponent = symbol === 'X' ? 'O' : 'X';
         
-        // 1. Проверяем выигрышный ход
+        // 1. Выигрышный ход
         for (let i = 0; i < 9; i++) {
             if (!board[i]) {
                 board[i] = symbol;
@@ -68,7 +68,7 @@
             }
         }
         
-        // 2. Проверяем блокировку соперника
+        // 2. Блокировка соперника
         for (let i = 0; i < 9; i++) {
             if (!board[i]) {
                 board[i] = opponent;
@@ -81,7 +81,7 @@
             }
         }
         
-        // 3. Занимаем центр
+        // 3. Центр
         if (!board[4]) return 4;
         
         // 4. Случайный свободный ход
@@ -95,99 +95,90 @@
         return undefined;
     }
 
-    // ==================== P2P ЛОГИКА ====================
-    async function initPeerJS() {
+    // ==================== METERED REALTIME ЛОГИКА ====================
+    async function initMeteredRealtime() {
         return new Promise((resolve, reject) => {
-            if (window.Peer) { 
+            if (window.MeteredRealtime) { 
                 resolve(); 
                 return; 
             }
             const script = document.createElement('script');
-            script.src = 'https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js';
+            // Используем CDN с последней стабильной версией
+            script.src = 'https://cdn.jsdelivr.net/npm/@metered-ca/realtime@latest/dist/index.umd.min.js';
             script.onload = () => resolve();
-            script.onerror = () => reject(new Error('Не удалось загрузить библиотеку PeerJS. Проверьте интернет-соединение.'));
+            script.onerror = () => reject(new Error('Не удалось загрузить библиотеку Metered Realtime. Проверьте интернет-соединение.'));
             document.head.appendChild(script);
         });
     }
 
     function createPeer() {
         try {
-            // Официальная конфигурация PeerJS Cloud с явным ключом
-            state.peer = new Peer(generateId(), {
-                host: '0.peerjs.com',
-                port: 443,
-                path: '/',
-                key: 'peerjs', // Критически важный параметр для официального сервера
-                secure: true,
-                debug: 3 // Максимальный уровень отладки
+            // Инициализация Metered Realtime
+            // apiKey не требуется для публичного бесплатного использования
+            state.realtime = new window.MeteredRealtime.Realtime({
+                debug: true
             });
+
+            // Генерируем ID и подключаемся
+            const peerId = generateId();
+            
+            state.realtime.on('ready', () => {
+                state.myId = peerId;
+                console.log('Metered Realtime Ready. My ID:', peerId);
+                
+                if (state.screen === 'waiting') {
+                    document.getElementById('status-waiting').innerHTML = 
+                        'Ожидание соперника...<br><b style="color:#e94560; font-size:1.3em; user-select:text">' + peerId + '</b><br><small>Скопируйте и отправьте другу</small>';
+                } else {
+                    updateConnectStatus('ID создан: ' + peerId);
+                }
+            });
+
+            // Обработка входящих соединений (мы Host)
+            state.realtime.on('connection', (conn) => {
+                if (state.conn && state.conn.isOpen) { 
+                    conn.close(); 
+                    return; 
+                }
+                setupConnection(conn);
+                state.mode = 'host';
+                state.mySymbol = 'X';
+                state.opponentSymbol = 'O';
+                startGameUI();
+            });
+
+            // Обработка ошибок
+            state.realtime.on('error', (err) => {
+                console.error('Metered Realtime Error:', err);
+                let errorMessage = 'Ошибка Metered Realtime: ';
+                
+                if (err.message) {
+                    errorMessage += err.message;
+                } else {
+                    errorMessage += String(err);
+                }
+                
+                alert(errorMessage);
+                state.isConnecting = false;
+                showScreen('connect');
+                updateConnectStatus('Произошла ошибка. Попробуйте снова.');
+            });
+
+            // Запускаем подключение
+            state.realtime.connect(peerId);
+
         } catch (err) {
-            alert('Ошибка создания Peer объекта: ' + String(err));
+            alert('Ошибка инициализации Metered Realtime: ' + String(err));
             state.isConnecting = false;
             showScreen('connect');
-            return;
         }
-
-        state.peer.on('open', (id) => {
-            state.myId = id;
-            console.log('My Peer ID:', id);
-            
-            if (state.screen === 'waiting') {
-                document.getElementById('status-waiting').innerHTML = 
-                    'Ожидание соперника...<br><b style="color:#e94560; font-size:1.3em; user-select:text">' + id + '</b><br><small>Скопируйте и отправьте другу</small>';
-            } else {
-                updateConnectStatus('ID создан: ' + id);
-            }
-        });
-
-        state.peer.on('connection', (conn) => {
-            if (state.conn && state.conn.open) { 
-                conn.close(); 
-                return; 
-            }
-            setupConnection(conn);
-            state.mode = 'host';
-            state.mySymbol = 'X';
-            state.opponentSymbol = 'O';
-            startGameUI();
-        });
-
-        state.peer.on('error', (err) => {
-            console.error('PeerJS Error:', err);
-            let errorMessage = 'Ошибка PeerJS: ';
-            
-            // Полная диагностика всех типов ошибок
-            if (err.type === 'network') {
-                errorMessage += 'Ошибка сети: сигнальный сервер недоступен. Проверьте интернет-соединение или попробуйте позже. Детали: ' + JSON.stringify(err);
-            } else if (err.type === 'unavailable-id') {
-                errorMessage += 'ID занят, пересоздаём... Детали: ' + JSON.stringify(err);
-                state.peer.destroy();
-                setTimeout(() => createPeer(), 1000);
-                return;
-            } else if (err.type === 'browser-incompatible') {
-                errorMessage += 'Ваш браузер не поддерживает WebRTC. Используйте Chrome, Firefox или Edge. Детали: ' + JSON.stringify(err);
-            } else if (err.type === 'invalid-key') {
-                errorMessage += 'Неверный ключ API. Детали: ' + JSON.stringify(err);
-            } else if (err.type === 'server-error') {
-                errorMessage += 'Ошибка сервера PeerJS. Попробуйте позже. Детали: ' + JSON.stringify(err);
-            } else if (err.type === 'ssl-unavailable') {
-                errorMessage += 'SSL недоступен. Детали: ' + JSON.stringify(err);
-            } else {
-                errorMessage += err.type + '. Полная ошибка: ' + JSON.stringify(err);
-            }
-            
-            alert(errorMessage);
-            state.isConnecting = false;
-            showScreen('connect');
-            updateConnectStatus('Произошла ошибка. Попробуйте снова.');
-        });
     }
 
     function setupConnection(conn) {
         state.conn = conn;
         
         conn.on('open', () => {
-            console.log('Connected to peer successfully');
+            console.log('Connected to peer successfully via Metered');
             if (state.mode === 'peer') {
                 startGameUI();
             }
@@ -225,7 +216,7 @@
     }
 
     function send(data) {
-        if (state.conn && state.conn.open) {
+        if (state.conn && state.conn.isOpen) {
             state.conn.send(data);
         } else {
             console.warn('Попытка отправки данных при закрытом соединении');
@@ -256,6 +247,11 @@
             alert('Уже идёт подключение, подождите...');
             return;
         }
+        if (!state.realtime) {
+            alert('Система ещё не готова, подождите пару секунд...');
+            return;
+        }
+
         state.isConnecting = true;
         state.mode = 'peer';
         state.mySymbol = 'O';
@@ -265,7 +261,8 @@
         updateWaitingStatus('Подключение к сопернику...');
         
         try {
-            const conn = state.peer.connect(id.trim());
+            // Подключаемся к удалённому пиру
+            const conn = state.realtime.connect(id.trim());
             setupConnection(conn);
         } catch (err) {
             alert('Ошибка подключения к комнате: ' + String(err));
@@ -350,11 +347,11 @@
                 console.warn('Ошибка закрытия соединения:', err);
             }
         }
-        if (state.peer) {
+        if (state.realtime) {
             try {
-                state.peer.destroy();
+                state.realtime.disconnect();
             } catch (err) {
-                console.warn('Ошибка уничтожения peer:', err);
+                console.warn('Ошибка отключения:', err);
             }
         }
         window.location.reload();
@@ -494,17 +491,24 @@
     // ==================== ИНИЦИАЛИЗАЦИЯ ====================
     async function init() {
         try {
-            await initPeerJS();
+            await initMeteredRealtime();
+            // Инициализируем peer сразу при загрузке, чтобы быть готовым
             createPeer();
         } catch (e) {
-            alert('Ошибка инициализации PeerJS: ' + String(e));
+            alert('Ошибка инициализации Metered Realtime: ' + String(e));
             updateConnectStatus('Ошибка загрузки библиотеки. Обновите страницу.');
         }
 
         const params = new URLSearchParams(window.location.search);
         const joinId = params.get('join');
         if (joinId) {
-            setTimeout(() => joinRoom(joinId), 1000);
+            // Ждём готовности системы перед автоподключением
+            const checkReady = setInterval(() => {
+                if (state.realtime && state.myId) {
+                    clearInterval(checkReady);
+                    joinRoom(joinId);
+                }
+            }, 500);
         }
 
         document.getElementById('btn-find').addEventListener('click', createRoom);
@@ -521,9 +525,9 @@
         document.getElementById('btn-bot').addEventListener('click', startBotGame);
         
         document.getElementById('btn-cancel').addEventListener('click', () => {
-            if (state.peer) {
+            if (state.realtime) {
                 try {
-                    state.peer.destroy();
+                    state.realtime.disconnect();
                 } catch (err) {
                     console.warn('Ошибка при отмене:', err);
                 }
